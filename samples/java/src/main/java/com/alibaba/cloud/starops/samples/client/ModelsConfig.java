@@ -56,11 +56,29 @@ public class ModelsConfig {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class ReasoningEffort {
+        private String default_;
+        private List<String> options;
+
+        public ReasoningEffort() {
+            this.options = new ArrayList<>();
+        }
+
+        @JsonProperty("default")
+        public String getDefault() { return default_; }
+        public void setDefault(String defaultValue) { this.default_ = defaultValue; }
+
+        public List<String> getOptions() { return options; }
+        public void setOptions(List<String> options) { this.options = options; }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Model {
         @JsonProperty("modelId")
         private String modelId;
         private String displayName;
         private String shortName;
+        private ReasoningEffort reasoningEffort;
 
         public String getModelId() { return modelId; }
         public void setModelId(String modelId) { this.modelId = modelId; }
@@ -70,6 +88,9 @@ public class ModelsConfig {
 
         public String getShortName() { return shortName; }
         public void setShortName(String shortName) { this.shortName = shortName; }
+
+        public ReasoningEffort getReasoningEffort() { return reasoningEffort; }
+        public void setReasoningEffort(ReasoningEffort reasoningEffort) { this.reasoningEffort = reasoningEffort; }
     }
 
     // --- Static methods ---
@@ -152,12 +173,55 @@ public class ModelsConfig {
     }
 
     /**
+     * 按 provider+modelId 获取模型条目，未找到返回 null
+     * Get model entry by provider+modelId, or null if not found
+     */
+    public static Model getModel(ModelsConfig cfg, String provider, String modelId) {
+        if (cfg == null) return null;
+        for (Provider p : cfg.getProviders()) {
+            if (!p.getProvider().equals(provider)) continue;
+            for (Model m : p.getModels()) {
+                if (m.getModelId().equals(modelId)) {
+                    return m;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 校验思考强度取值是否为该模型允许项
+     * Validate that the effort value is allowed for the model
+     */
+    public static boolean validateEffort(ModelsConfig cfg, String provider, String modelId, String effort) {
+        Model m = getModel(cfg, provider, modelId);
+        return m != null && m.getReasoningEffort() != null
+                && m.getReasoningEffort().getOptions() != null
+                && m.getReasoningEffort().getOptions().contains(effort);
+    }
+
+    /**
      * 生成模型 JSON 字符串: {"provider":"x","modelID":"y"}
      * Build model JSON string
      */
     public static String buildModelJson(String provider, String modelId) {
+        return buildModelJson(provider, modelId, "");
+    }
+
+    /**
+     * 生成模型 JSON 字符串；effort 非空时附带 reasoningEffort 字段
+     * Build model JSON string, including reasoningEffort when effort is non-empty
+     */
+    public static String buildModelJson(String provider, String modelId, String effort) {
         // 注意: modelID 大写 ID
-        return "{\"provider\":\"" + escapeJson(provider) + "\",\"modelID\":\"" + escapeJson(modelId) + "\"}";
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"provider\":\"").append(escapeJson(provider))
+                .append("\",\"modelID\":\"").append(escapeJson(modelId)).append("\"");
+        if (effort != null && !effort.isEmpty()) {
+            sb.append(",\"reasoningEffort\":\"").append(escapeJson(effort)).append("\"");
+        }
+        sb.append("}");
+        return sb.toString();
     }
 
     /**
@@ -165,9 +229,20 @@ public class ModelsConfig {
      * Build full config JSON with model and disableThreadData
      */
     public static String buildConfigWithModel(String provider, String modelId) {
-        return "{\"model\":{\"provider\":\"" + escapeJson(provider)
-                + "\",\"modelID\":\"" + escapeJson(modelId)
-                + "\"},\"disableThreadData\":false}";
+        return buildConfigWithModel(provider, modelId, "");
+    }
+
+    public static String buildConfigWithModel(String provider, String modelId, String effort) {
+        return "{\"model\":" + buildModelJson(provider, modelId, effort) + ",\"disableThreadData\":false}";
+    }
+
+    /** 渲染模型的思考强度提示后缀 */
+    private static String effortHint(Model m) {
+        ReasoningEffort re = m.getReasoningEffort();
+        if (re == null || re.getOptions() == null || re.getOptions().isEmpty()) {
+            return "";
+        }
+        return String.format("  [思考强度: %s, 默认 %s]", String.join("/", re.getOptions()), re.getDefault());
     }
 
     /**
@@ -180,7 +255,7 @@ public class ModelsConfig {
         int idx = 1;
         for (Provider p : cfg.getProviders()) {
             for (Model m : p.getModels()) {
-                sb.append(String.format("  %d. %s: %s\n", idx, p.getDisplayName(), m.getDisplayName()));
+                sb.append(String.format("  %d. %s: %s%s\n", idx, p.getDisplayName(), m.getDisplayName(), effortHint(m)));
                 idx++;
             }
         }
@@ -197,7 +272,7 @@ public class ModelsConfig {
         for (Provider p : cfg.getProviders()) {
             for (Model m : p.getModels()) {
                 String flag = p.getProvider() + ":" + m.getModelId();
-                sb.append(String.format("  %-30s %s: %s\n", flag, p.getDisplayName(), m.getDisplayName()));
+                sb.append(String.format("  %-30s %s: %s%s\n", flag, p.getDisplayName(), m.getDisplayName(), effortHint(m)));
             }
         }
         return sb.toString();

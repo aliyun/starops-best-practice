@@ -8,7 +8,8 @@
 
 import * as readline from 'readline';
 import { loadConfigFromEnv, AgentClient, SimplePrinter, InteractiveHandler, InteractiveResponse, SDKException } from '../client/index.js';
-import { loadModels, findConfigPath, parseModelFlag, validateModel, buildModelJSON, displayMenu, listModelFlags, getModelByIndex } from '../client/models.js';
+import { loadModels, findConfigPath, parseModelFlag, validateModel, validateEffort, getModel, buildModelJSON, displayMenu, listModelFlags, getModelByIndex } from '../client/models.js';
+import type { ModelsConfig } from '../client/models.js';
 
 function prompt(rl: readline.Interface, question: string): Promise<string> {
   return new Promise((resolve) => {
@@ -38,27 +39,75 @@ async function extractInteractiveEvent(
 }
 
 /** 解析命令行参数 */
-function parseArgs(argv: string[]): { simulateError: boolean; model: string; listModels: boolean } {
+function parseArgs(argv: string[]): { simulateError: boolean; model: string; reasoningEffort: string; listModels: boolean } {
   const args = argv.slice(2);
   let simulateError = false;
   let model = '';
+  let reasoningEffort = '';
   let listModels = false;
 
   for (let i = 0; i < args.length; i++) {
-    switch (args[i]) {
+    const eq = args[i].indexOf('=');
+    const name = eq >= 0 ? args[i].substring(0, eq) : args[i];
+    const inlineValue = eq >= 0 ? args[i].substring(eq + 1) : '';
+    const takeValue = () => (eq >= 0 ? inlineValue : args[++i] || '');
+    switch (name) {
       case '-simulate-error':
       case '--simulate-error':
         simulateError = true;
         break;
       case '--model':
-        model = args[++i] || '';
+        model = takeValue();
+        break;
+      case '--reasoning-effort':
+        reasoningEffort = takeValue();
         break;
       case '--list-models':
         listModels = true;
         break;
     }
   }
-  return { simulateError, model, listModels };
+  return { simulateError, model, reasoningEffort, listModels };
+}
+
+/** 处理 /effort 命令：无参展示当前模型可选思考强度，带参切换思考强度 */
+async function handleEffortCommand(
+  input: string,
+  modelsCfg: ModelsConfig | null,
+  client: AgentClient,
+  threadId: string,
+  state: { provider: string; modelId: string }
+): Promise<void> {
+  if (!modelsCfg) {
+    console.log('⚠️  模型配置未加载');
+    return;
+  }
+  if (!state.provider) {
+    console.log('⚠️  请先选择模型（启动时 --model 或对话中 /model）');
+    return;
+  }
+  const m = getModel(modelsCfg, state.provider, state.modelId);
+  if (!m || !m.reasoningEffort || m.reasoningEffort.options.length === 0) {
+    console.log('⚠️  当前模型不支持调整思考强度');
+    return;
+  }
+  const opts = m.reasoningEffort.options.join(' / ');
+  const arg = input.substring('/effort'.length).trim();
+  if (!arg) {
+    console.log(`当前模型 ${state.provider}:${state.modelId} 可选思考强度: ${opts} (默认 ${m.reasoningEffort.default})`);
+    console.log('用法: /effort <取值>');
+    return;
+  }
+  if (!validateEffort(modelsCfg, state.provider, state.modelId, arg)) {
+    console.log(`❌ 无效思考强度: ${arg}，可选: ${opts}`);
+    return;
+  }
+  try {
+    await client.updateThread(threadId, { model: buildModelJSON(state.provider, state.modelId, arg) });
+    console.log(`✅ 更新思考强度成功: ${arg}`);
+  } catch (e) {
+    console.log(`❌ 更新失败: ${(e as Error).message}`);
+  }
 }
 
 async function main() {
@@ -95,14 +144,26 @@ async function main() {
     // Create thread
     console.log('📝 创建会话...');
     let threadAttrs: Record<string, string> | undefined;
+    const modelState = { provider: '', modelId: '' };
+    if (opts.reasoningEffort && !opts.model) {
+      console.error('❌ --reasoning-effort 需要与 --model 搭配使用');
+      process.exit(1);
+    }
     if (opts.model) {
       const { provider, modelId } = parseModelFlag(opts.model);
       if (modelsCfg && !validateModel(modelsCfg, provider, modelId)) {
         console.error(`❌ 未知模型: ${provider}:${modelId}，可用 --list-models 查看可选值`);
         process.exit(1);
       }
-      threadAttrs = { model: buildModelJSON(provider, modelId) };
-      console.log(`🤖 已指定模型: ${provider}:${modelId}`);
+      const effort = opts.reasoningEffort;
+      if (effort && modelsCfg && !validateEffort(modelsCfg, provider, modelId, effort)) {
+        console.error(`❌ 无效思考强度: ${effort}，可用 --list-models 查看该模型可选值`);
+        process.exit(1);
+      }
+      threadAttrs = { model: buildModelJSON(provider, modelId, effort) };
+      modelState.provider = provider;
+      modelState.modelId = modelId;
+      console.log(effort ? `🤖 已指定模型: ${provider}:${modelId} (思考强度: ${effort})` : `🤖 已指定模型: ${provider}:${modelId}`);
     }
     const threadId = await client.createThread(threadAttrs);
     console.log(`✅ ThreadID: ${threadId}\n`);
@@ -158,14 +219,20 @@ async function main() {
           }
           try {
             const { provider, modelId } = getModelByIndex(modelsCfg, idx - 1);
-            await client.updateThread(threadId, { model: buildModelJSON(provider, modelId) });
-            console.log('✅ 更新模型成功');
+            await client.updateThread(threadId, { model: buildModelJSON(provider, modelId, '') });
+            modelState.provider = provider;
+            modelState.modelId = modelId;
+            console.log('✅ 更新模型成功（思考强度已恢复该模型默认值）');
           } catch (e) {
             console.log(`❌ ${(e as Error).message}`);
           }
           continue;
         }
         default: {
+          if (input.startsWith('/effort')) {
+            await handleEffortCommand(input, modelsCfg, client, threadId, modelState);
+            continue;
+          }
           console.log('-'.repeat(60));
 
           printer.reset();

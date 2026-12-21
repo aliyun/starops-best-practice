@@ -31,6 +31,7 @@ public class Chat {
 
         boolean simulateError = false;
         String modelFlag = null;
+        String effortFlag = null;
         boolean listModels = false;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -43,12 +44,19 @@ public class Chat {
                         modelFlag = args[++i];
                     }
                     break;
+                case "--reasoning-effort":
+                    if (i + 1 < args.length) {
+                        effortFlag = args[++i];
+                    }
+                    break;
                 case "--list-models":
                     listModels = true;
                     break;
                 default:
                     if (args[i].startsWith("--model=")) {
                         modelFlag = args[i].substring("--model=".length());
+                    } else if (args[i].startsWith("--reasoning-effort=")) {
+                        effortFlag = args[i].substring("--reasoning-effort=".length());
                     }
                     break;
             }
@@ -82,6 +90,12 @@ public class Chat {
             // Create thread
             System.out.println("📝 创建会话...");
             Map<String, String> threadAttrs = null;
+            String curProvider = "";
+            String curModelId = "";
+            if (effortFlag != null && !effortFlag.isEmpty() && (modelFlag == null || modelFlag.isEmpty())) {
+                System.out.println("❌ --reasoning-effort 需要与 --model 搭配使用");
+                System.exit(1);
+            }
             if (modelFlag != null) {
                 String[] parsed = ModelsConfig.parseModelFlag(modelFlag);
                 if (parsed == null) {
@@ -94,9 +108,20 @@ public class Chat {
                     System.out.printf("❌ 未知模型: %s:%s，可用 --list-models 查看可选值%n", provider, modelId);
                     System.exit(1);
                 }
+                String effort = effortFlag == null ? "" : effortFlag;
+                if (!effort.isEmpty() && modelsCfg != null && !ModelsConfig.validateEffort(modelsCfg, provider, modelId, effort)) {
+                    System.out.printf("❌ 无效思考强度: %s，可用 --list-models 查看该模型可选值%n", effort);
+                    System.exit(1);
+                }
                 threadAttrs = new HashMap<>();
-                threadAttrs.put("model", ModelsConfig.buildModelJson(provider, modelId));
-                System.out.printf("🤖 已指定模型: %s:%s%n", provider, modelId);
+                threadAttrs.put("model", ModelsConfig.buildModelJson(provider, modelId, effort));
+                curProvider = provider;
+                curModelId = modelId;
+                if (!effort.isEmpty()) {
+                    System.out.printf("🤖 已指定模型: %s:%s (思考强度: %s)%n", provider, modelId, effort);
+                } else {
+                    System.out.printf("🤖 已指定模型: %s:%s%n", provider, modelId);
+                }
             }
             String threadId = client.createThread(threadAttrs);
             System.out.printf("✅ ThreadID: %s%n%n", threadId);
@@ -160,14 +185,20 @@ public class Chat {
                         }
                         try {
                             Map<String, String> attrs = new HashMap<>();
-                            attrs.put("model", ModelsConfig.buildModelJson(modelInfo[0], modelInfo[1]));
+                            attrs.put("model", ModelsConfig.buildModelJson(modelInfo[0], modelInfo[1], ""));
                             client.updateThread(threadId, attrs);
-                            System.out.println("✅ 更新模型成功");
+                            curProvider = modelInfo[0];
+                            curModelId = modelInfo[1];
+                            System.out.println("✅ 更新模型成功（思考强度已恢复该模型默认值）");
                         } catch (SDKException e) {
                             System.out.printf("❌ 更新失败: %s%n", e.getMessage());
                         }
                         continue;
                     default:
+                        if (input.startsWith("/effort")) {
+                            handleEffortCommand(input, modelsCfg, client, threadId, curProvider, curModelId);
+                            continue;
+                        }
                         System.out.println("-".repeat(60));
 
                         // Send message
@@ -195,6 +226,50 @@ public class Chat {
         } catch (Exception e) {
             System.out.printf("❌ 错误: %s%n", e.getMessage());
             System.exit(1);
+        }
+    }
+
+    /** 处理 /effort 命令：无参展示当前模型可选思考强度，带参切换思考强度 */
+    private static void handleEffortCommand(
+            String input,
+            ModelsConfig modelsCfg,
+            AgentClient client,
+            String threadId,
+            String curProvider,
+            String curModelId) {
+        if (modelsCfg == null) {
+            System.out.println("⚠️  模型配置未加载");
+            return;
+        }
+        if (curProvider.isEmpty()) {
+            System.out.println("⚠️  请先选择模型（启动时 --model 或对话中 /model）");
+            return;
+        }
+        ModelsConfig.Model m = ModelsConfig.getModel(modelsCfg, curProvider, curModelId);
+        if (m == null || m.getReasoningEffort() == null
+                || m.getReasoningEffort().getOptions() == null
+                || m.getReasoningEffort().getOptions().isEmpty()) {
+            System.out.println("⚠️  当前模型不支持调整思考强度");
+            return;
+        }
+        String opts = String.join(" / ", m.getReasoningEffort().getOptions());
+        String arg = input.substring("/effort".length()).trim();
+        if (arg.isEmpty()) {
+            System.out.printf("当前模型 %s:%s 可选思考强度: %s (默认 %s)%n", curProvider, curModelId, opts, m.getReasoningEffort().getDefault());
+            System.out.println("用法: /effort <取值>");
+            return;
+        }
+        if (!ModelsConfig.validateEffort(modelsCfg, curProvider, curModelId, arg)) {
+            System.out.printf("❌ 无效思考强度: %s，可选: %s%n", arg, opts);
+            return;
+        }
+        try {
+            Map<String, String> attrs = new HashMap<>();
+            attrs.put("model", ModelsConfig.buildModelJson(curProvider, curModelId, arg));
+            client.updateThread(threadId, attrs);
+            System.out.printf("✅ 更新思考强度成功: %s%n", arg);
+        } catch (SDKException e) {
+            System.out.printf("❌ 更新失败: %s%n", e.getMessage());
         }
     }
 

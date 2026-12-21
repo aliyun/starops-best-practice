@@ -8,11 +8,18 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+/** 模型可选的思考强度（默认值与取值列表） */
+export interface ReasoningEffortConfig {
+  default: string;
+  options: string[];
+}
+
 /** 单个模型条目 */
 export interface Model {
   modelId: string;
   displayName: string;
   shortName: string;
+  reasoningEffort?: ReasoningEffortConfig;
 }
 
 /** 模型提供方 */
@@ -82,17 +89,44 @@ export function validateModel(cfg: ModelsConfig, provider: string, modelId: stri
   return false;
 }
 
-/** 生成 JSON 字符串：{"provider":"x","modelID":"y"} */
-export function buildModelJSON(provider: string, modelId: string): string {
-  return JSON.stringify({ provider, modelID: modelId });
+/** 按 provider+modelId 获取模型条目，未找到返回 null */
+export function getModel(cfg: ModelsConfig, provider: string, modelId: string): Model | null {
+  for (const p of cfg.providers) {
+    if (p.provider !== provider) continue;
+    for (const m of p.models) {
+      if (m.modelId === modelId) return m;
+    }
+  }
+  return null;
+}
+
+/** 校验思考强度取值是否为该模型允许项 */
+export function validateEffort(cfg: ModelsConfig, provider: string, modelId: string, effort: string): boolean {
+  const m = getModel(cfg, provider, modelId);
+  if (!m || !m.reasoningEffort) return false;
+  return m.reasoningEffort.options.includes(effort);
+}
+
+/** 生成 JSON 字符串：{"provider":"x","modelID":"y"}；effort 非空时附带 reasoningEffort */
+export function buildModelJSON(provider: string, modelId: string, effort = ''): string {
+  const obj: Record<string, string> = { provider, modelID: modelId };
+  if (effort) obj.reasoningEffort = effort;
+  return JSON.stringify(obj);
 }
 
 /** 生成完整配置 JSON（含 disableThreadData） */
-export function buildConfigWithModel(provider: string, modelId: string): string {
+export function buildConfigWithModel(provider: string, modelId: string, effort = ''): string {
+  const modelObj: Record<string, string> = { provider, modelID: modelId };
+  if (effort) modelObj.reasoningEffort = effort;
   return JSON.stringify({
-    model: { provider, modelID: modelId },
+    model: modelObj,
     disableThreadData: false,
   });
+}
+
+function effortHint(m: Model): string {
+  if (!m.reasoningEffort || m.reasoningEffort.options.length === 0) return '';
+  return `  [思考强度: ${m.reasoningEffort.options.join('/')}, 默认 ${m.reasoningEffort.default}]`;
 }
 
 /** 返回带序号的模型菜单（1-based） */
@@ -101,7 +135,7 @@ export function displayMenu(cfg: ModelsConfig): string {
   let idx = 1;
   for (const p of cfg.providers) {
     for (const m of p.models) {
-      lines.push(`  ${idx}. ${p.displayName}: ${m.displayName}`);
+      lines.push(`  ${idx}. ${p.displayName}: ${m.displayName}${effortHint(m)}`);
       idx++;
     }
   }
@@ -114,7 +148,7 @@ export function listModelFlags(cfg: ModelsConfig): string {
   for (const p of cfg.providers) {
     for (const m of p.models) {
       const flag = `${p.provider}:${m.modelId}`;
-      lines.push(`  ${flag.padEnd(30)} ${p.displayName}: ${m.displayName}`);
+      lines.push(`  ${flag.padEnd(30)} ${p.displayName}: ${m.displayName}${effortHint(m)}`);
     }
   }
   return lines.join('\n') + '\n';

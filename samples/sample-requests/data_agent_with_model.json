@@ -12,6 +12,6 @@
   ],
   "variables": {
     "userContext": "[{\"type\":\"metadata\",\"data\":{\"fromTime\":1770685976,\"toTime\":1770686876}}]",
-    "config": "{\"model\":{\"provider\":\"qwen\",\"modelID\":\"qwen3.8-max\"},\"disableThreadData\":false}"
+    "config": "{\"model\":{\"provider\":\"qwen\",\"modelID\":\"qwen3.8-max\",\"reasoningEffort\":\"xhigh\"},\"disableThreadData\":false}"
   }
 }

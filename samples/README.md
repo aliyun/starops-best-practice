@@ -147,8 +147,9 @@ Each language provides the same two entry points:
 
 ## Model selection
 
-Support specifying a model when creating a conversation and dynamically switching models during a conversation.
-All languages share a single model registry at `config/models.json`.
+Support specifying a model and reasoning effort (thinking intensity) when creating a conversation, and switching them dynamically during a conversation.
+All languages share a single model registry at `config/models.json`. Each model carries a
+`reasoningEffort.default` (default intensity) and a `reasoningEffort.options` list (allowed values).
 
 ### Shared configuration
 
@@ -162,18 +163,22 @@ All languages share a single model registry at `config/models.json`.
 | Flag | Description |
 | --- | --- |
 | `--model provider:modelId` | Specify a model when creating a session (e.g. `--model qwen:qwen3.8-max`) |
-| `--list-models` | List all available model values and exit (no credentials required) |
+| `--reasoning-effort <value>` | Set reasoning effort; must be used together with `--model` (see `--list-models` for allowed values) |
+| `--list-models` | List all available model values with effort options and exit (no credentials required) |
 
-### Interactive command
+When `--reasoning-effort` is omitted, the field is not sent and the server applies the model's default intensity.
 
-Type `/model` during a conversation to switch models interactively.
-The client displays a menu, you select a number, and it calls `UpdateThread` to apply the change.
+### Interactive commands
+
+- `/model`: switch models interactively. The menu shows each model's effort options; after selection the client calls `UpdateThread`, and reasoning effort resets to the new model's default.
+- `/effort`: show the current model's allowed effort values; `/effort <value>` (e.g. `/effort xhigh`) changes the reasoning effort of the current model. Requires a model selected via `--model` or `/model` first.
 
 ### Language examples
 
 ```bash
 # Go
 cd golang && go run ./cmd/chat/ --model qwen:qwen3.8-max
+cd golang && go run ./cmd/chat/ --model qwen:qwen3.8-max --reasoning-effort low
 
 # Python
 cd python && python -m starops_sdk_samples.examples.chat --model qwen:qwen3.8-max
@@ -197,7 +202,7 @@ Model selection priority (highest to lowest):
 
 ### File-based chat with model
 
-See [`sample-requests/data_agent_with_model.json`](sample-requests/data_agent_with_model.json) for passing model configuration in a file request via `variables.config`.
+See [`sample-requests/data_agent_with_model.json`](sample-requests/data_agent_with_model.json) for passing model configuration in a file request via `variables.config` (the `model` object may also include a `reasoningEffort` field).
 
 ## Retry and reconnection model
 

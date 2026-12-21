@@ -8,11 +8,18 @@ import (
 	"strings"
 )
 
+// ReasoningEffortConfig describes the selectable thinking intensity of a model.
+type ReasoningEffortConfig struct {
+	Default string   `json:"default"`
+	Options []string `json:"options"`
+}
+
 // Model represents a single model entry.
 type Model struct {
-	ModelID     string `json:"modelId"`
-	DisplayName string `json:"displayName"`
-	ShortName   string `json:"shortName"`
+	ModelID         string                 `json:"modelId"`
+	DisplayName     string                 `json:"displayName"`
+	ShortName       string                 `json:"shortName"`
+	ReasoningEffort *ReasoningEffortConfig `json:"reasoningEffort,omitempty"`
 }
 
 // Provider represents a model provider with its models.
@@ -91,39 +98,82 @@ func ValidateModel(cfg *ModelsConfig, provider, modelID string) bool {
 	return false
 }
 
+// GetModel returns the model entry for provider+modelId, or nil if not found.
+func GetModel(cfg *ModelsConfig, provider, modelID string) *Model {
+	for _, p := range cfg.Providers {
+		if p.Provider != provider {
+			continue
+		}
+		for i := range p.Models {
+			if p.Models[i].ModelID == modelID {
+				return &p.Models[i]
+			}
+		}
+	}
+	return nil
+}
+
+// ValidateEffort checks if the effort value is allowed for the given model.
+func ValidateEffort(cfg *ModelsConfig, provider, modelID, effort string) bool {
+	m := GetModel(cfg, provider, modelID)
+	if m == nil || m.ReasoningEffort == nil {
+		return false
+	}
+	for _, o := range m.ReasoningEffort.Options {
+		if o == effort {
+			return true
+		}
+	}
+	return false
+}
+
 // BuildModelJSON generates a JSON string: {"provider":"x","modelID":"y"}.
-func BuildModelJSON(provider, modelID string) string {
+// When effort is non-empty, a "reasoningEffort" field is included.
+func BuildModelJSON(provider, modelID, effort string) string {
 	v := struct {
-		Provider string `json:"provider"`
-		ModelID  string `json:"modelID"`
+		Provider        string `json:"provider"`
+		ModelID         string `json:"modelID"`
+		ReasoningEffort string `json:"reasoningEffort,omitempty"`
 	}{
-		Provider: provider,
-		ModelID:  modelID,
+		Provider:        provider,
+		ModelID:         modelID,
+		ReasoningEffort: effort,
 	}
 	data, _ := json.Marshal(v)
 	return string(data)
 }
 
 // BuildConfigWithModel generates a full config JSON string with model and disableThreadData.
-func BuildConfigWithModel(provider, modelID string) string {
+func BuildConfigWithModel(provider, modelID, effort string) string {
 	v := struct {
 		Model struct {
-			Provider string `json:"provider"`
-			ModelID  string `json:"modelID"`
+			Provider        string `json:"provider"`
+			ModelID         string `json:"modelID"`
+			ReasoningEffort string `json:"reasoningEffort,omitempty"`
 		} `json:"model"`
 		DisableThreadData bool `json:"disableThreadData"`
 	}{
 		Model: struct {
-			Provider string `json:"provider"`
-			ModelID  string `json:"modelID"`
+			Provider        string `json:"provider"`
+			ModelID         string `json:"modelID"`
+			ReasoningEffort string `json:"reasoningEffort,omitempty"`
 		}{
-			Provider: provider,
-			ModelID:  modelID,
+			Provider:        provider,
+			ModelID:         modelID,
+			ReasoningEffort: effort,
 		},
 		DisableThreadData: false,
 	}
 	data, _ := json.Marshal(v)
 	return string(data)
+}
+
+// effortHint renders the per-model thinking intensity suffix for menus.
+func effortHint(m Model) string {
+	if m.ReasoningEffort == nil || len(m.ReasoningEffort.Options) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("  [思考强度: %s, 默认 %s]", strings.Join(m.ReasoningEffort.Options, "/"), m.ReasoningEffort.Default)
 }
 
 // DisplayMenu returns a numbered menu string of all models.
@@ -133,7 +183,7 @@ func DisplayMenu(cfg *ModelsConfig) string {
 	idx := 1
 	for _, p := range cfg.Providers {
 		for _, m := range p.Models {
-			sb.WriteString(fmt.Sprintf("  %d. %s: %s\n", idx, p.DisplayName, m.DisplayName))
+			sb.WriteString(fmt.Sprintf("  %d. %s: %s%s\n", idx, p.DisplayName, m.DisplayName, effortHint(m)))
 			idx++
 		}
 	}
@@ -147,7 +197,7 @@ func ListModelFlags(cfg *ModelsConfig) string {
 	for _, p := range cfg.Providers {
 		for _, m := range p.Models {
 			flag := p.Provider + ":" + m.ModelID
-			sb.WriteString(fmt.Sprintf("  %-30s %s: %s\n", flag, p.DisplayName, m.DisplayName))
+			sb.WriteString(fmt.Sprintf("  %-30s %s: %s%s\n", flag, p.DisplayName, m.DisplayName, effortHint(m)))
 		}
 	}
 	return sb.String()

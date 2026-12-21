@@ -117,6 +117,7 @@ export ALIBABA_CLOUD_ACCESS_KEY_SECRET=<your-access-key-secret>
 | 参数 | 适用命令 | 说明 |
 |------|----------|------|
 | `--model provider:modelId` | `chat` | 创建会话时指定模型（如 `--model qwen:qwen3.8-max`） |
+| `--reasoning-effort <值>` | `chat` | 指定思考强度，需与 `--model` 搭配使用（各模型取值见 `--list-models`） |
 | `--list-models` | `chat` | 列出所有可用模型取值后退出（不需要凭据） |
 | `-simulate-error` | `chat`、`chat-from-file` | 模拟网络断连，用于验证重试 |
 | `-file <path>` | `chat-from-file` | 从单个 JSON 文件加载请求 |

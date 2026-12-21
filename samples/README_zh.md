@@ -143,8 +143,9 @@ cd java && mvn exec:java \
 
 ## 模型选择
 
-支持在创建对话时指定模型，以及在对话过程中动态切换模型。
-所有语言共享 `config/models.json` 作为模型定义的唯一数据源。
+支持在创建对话时指定模型和思考强度（reasoningEffort），以及在对话过程中动态切换。
+所有语言共享 `config/models.json` 作为模型定义的唯一数据源，其中每个模型带有
+`reasoningEffort.default`（默认强度）与 `reasoningEffort.options`（可选强度列表）。
 
 ### 共享配置
 
@@ -158,18 +159,22 @@ cd java && mvn exec:java \
 | 参数 | 说明 |
 | --- | --- |
 | `--model provider:modelId` | 创建会话时指定模型（如 `--model qwen:qwen3.8-max`） |
-| `--list-models` | 列出所有可用模型取值后退出（不需要凭据） |
+| `--reasoning-effort <值>` | 指定思考强度，需与 `--model` 搭配使用（取值见 `--list-models`） |
+| `--list-models` | 列出所有可用模型取值及思考强度选项后退出（不需要凭据） |
+
+未指定 `--reasoning-effort` 时请求不携带该字段，由服务端按模型默认强度执行。
 
 ### 交互命令
 
-在对话中输入 `/model` 可交互式切换模型。
-客户端显示菜单，选择序号后调用 `UpdateThread` 生效。
+- `/model`：交互式切换模型。客户端显示菜单（含各模型强度选项），选择序号后调用 `UpdateThread` 生效，思考强度恢复为新模型的默认值。
+- `/effort`：查看当前模型可选的思考强度；`/effort <值>`（如 `/effort xhigh`）切换当前模型的思考强度。需先通过 `--model` 或 `/model` 选定模型。
 
 ### 各语言示例
 
 ```bash
 # Go
 cd golang && go run ./cmd/chat/ --model qwen:qwen3.8-max
+cd golang && go run ./cmd/chat/ --model qwen:qwen3.8-max --reasoning-effort low
 
 # Python
 cd python && python -m starops_sdk_samples.examples.chat --model qwen:qwen3.8-max
@@ -193,7 +198,7 @@ cd java && mvn exec:java \
 
 ### 从文件发起带模型的对话
 
-参考 [`sample-requests/data_agent_with_model.json`](sample-requests/data_agent_with_model.json)，通过 `variables.config` 传递模型配置。
+参考 [`sample-requests/data_agent_with_model.json`](sample-requests/data_agent_with_model.json)，通过 `variables.config` 传递模型配置（可在 `model` 对象内附带 `reasoningEffort` 字段）。
 
 ## 重试与重连模型
 

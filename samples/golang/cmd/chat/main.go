@@ -27,9 +27,10 @@ import (
 
 // chatOptions 保存 chat 命令的参数
 type chatOptions struct {
-	simulateError bool
-	model         string
-	listModels    bool
+	simulateError   bool
+	model           string
+	reasoningEffort string
+	listModels      bool
 }
 
 func main() {
@@ -51,6 +52,7 @@ func main() {
 
 	rootCmd.Flags().BoolVar(&opts.simulateError, "simulate-error", false, "模拟网络断连，测试重试逻辑")
 	rootCmd.Flags().StringVar(&opts.model, "model", "", "指定模型 (格式: provider:modelId)")
+	rootCmd.Flags().StringVar(&opts.reasoningEffort, "reasoning-effort", "", "指定思考强度，需与 --model 搭配使用 (取值见 --list-models)")
 	rootCmd.Flags().BoolVar(&opts.listModels, "list-models", false, "列出所有可传入 --model 的模型取值后退出")
 
 	if err := rootCmd.Execute(); err != nil {
@@ -101,6 +103,10 @@ func runChat(opts *chatOptions) error {
 	// 创建会话
 	fmt.Println("📝 创建会话...")
 	var threadAttrs map[string]string
+	curProvider, curModelID := "", ""
+	if opts.reasoningEffort != "" && opts.model == "" {
+		return fmt.Errorf("--reasoning-effort 需要与 --model 搭配使用")
+	}
 	if opts.model != "" {
 		provider, modelID, err := models.ParseModelFlag(opts.model)
 		if err != nil {
@@ -109,8 +115,17 @@ func runChat(opts *chatOptions) error {
 		if modelsCfg != nil && !models.ValidateModel(modelsCfg, provider, modelID) {
 			return fmt.Errorf("未知模型: %s:%s，可用 --list-models 查看可选值", provider, modelID)
 		}
-		threadAttrs = map[string]string{"model": models.BuildModelJSON(provider, modelID)}
-		fmt.Printf("🤖 已指定模型: %s:%s\n", provider, modelID)
+		effort := opts.reasoningEffort
+		if effort != "" && modelsCfg != nil && !models.ValidateEffort(modelsCfg, provider, modelID, effort) {
+			return fmt.Errorf("无效思考强度: %s，可用 --list-models 查看该模型可选值", effort)
+		}
+		threadAttrs = map[string]string{"model": models.BuildModelJSON(provider, modelID, effort)}
+		curProvider, curModelID = provider, modelID
+		if effort != "" {
+			fmt.Printf("🤖 已指定模型: %s:%s (思考强度: %s)\n", provider, modelID, effort)
+		} else {
+			fmt.Printf("🤖 已指定模型: %s:%s\n", provider, modelID)
+		}
 	}
 	threadID, err := agentClient.CreateThread(ctx, threadAttrs)
 	if err != nil {
@@ -182,13 +197,18 @@ func runChat(opts *chatOptions) error {
 				fmt.Println("❌", err)
 				continue
 			}
-			if err := agentClient.UpdateThread(ctx, threadID, map[string]string{"model": models.BuildModelJSON(provider, modelID)}); err != nil {
+			if err := agentClient.UpdateThread(ctx, threadID, map[string]string{"model": models.BuildModelJSON(provider, modelID, "")}); err != nil {
 				fmt.Printf("❌ 更新失败: %v\n", err)
 				continue
 			}
-			fmt.Println("✅ 更新模型成功")
+			curProvider, curModelID = provider, modelID
+			fmt.Println("✅ 更新模型成功（思考强度已恢复该模型默认值）")
 			continue
 		default:
+			if strings.HasPrefix(input, "/effort") {
+				handleEffortCommand(input, modelsCfg, agentClient, ctx, threadID, &curProvider, &curModelID)
+				continue
+			}
 			fmt.Println(strings.Repeat("-", 60))
 			simplePrinter.Reset()
 			events := agentClient.Chat(ctx, threadID, input)
@@ -200,6 +220,45 @@ func runChat(opts *chatOptions) error {
 	}
 
 	return nil
+}
+
+// handleEffortCommand 处理 /effort 命令：无参展示当前模型可选思考强度，带参切换思考强度
+func handleEffortCommand(
+	input string,
+	modelsCfg *models.ModelsConfig,
+	agentClient *client.AgentClient,
+	ctx context.Context,
+	threadID string,
+	curProvider, curModelID *string,
+) {
+	if modelsCfg == nil {
+		fmt.Println("⚠️  模型配置未加载")
+		return
+	}
+	if *curProvider == "" {
+		fmt.Println("⚠️  请先选择模型（启动时 --model 或对话中 /model）")
+		return
+	}
+	m := models.GetModel(modelsCfg, *curProvider, *curModelID)
+	if m == nil || m.ReasoningEffort == nil || len(m.ReasoningEffort.Options) == 0 {
+		fmt.Println("⚠️  当前模型不支持调整思考强度")
+		return
+	}
+	arg := strings.TrimSpace(strings.TrimPrefix(input, "/effort"))
+	if arg == "" {
+		fmt.Printf("当前模型 %s:%s 可选思考强度: %s (默认 %s)\n", *curProvider, *curModelID, strings.Join(m.ReasoningEffort.Options, " / "), m.ReasoningEffort.Default)
+		fmt.Println("用法: /effort <取值>")
+		return
+	}
+	if !models.ValidateEffort(modelsCfg, *curProvider, *curModelID, arg) {
+		fmt.Printf("❌ 无效思考强度: %s，可选: %s\n", arg, strings.Join(m.ReasoningEffort.Options, " / "))
+		return
+	}
+	if err := agentClient.UpdateThread(ctx, threadID, map[string]string{"model": models.BuildModelJSON(*curProvider, *curModelID, arg)}); err != nil {
+		fmt.Printf("❌ 更新失败: %v\n", err)
+		return
+	}
+	fmt.Printf("✅ 更新思考强度成功: %s\n", arg)
 }
 
 // processChatEvents 处理 SSE 事件流，支持交互事件检测和流恢复
