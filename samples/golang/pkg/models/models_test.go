@@ -109,18 +109,120 @@ func TestValidateModel(t *testing.T) {
 }
 
 func TestBuildModelJSON(t *testing.T) {
-	result := BuildModelJSON("qwen", "qwen3.8-max")
+	result := BuildModelJSON("qwen", "qwen3.8-max", "")
 	expected := `{"provider":"qwen","modelID":"qwen3.8-max"}`
 	if result != expected {
 		t.Errorf("BuildModelJSON mismatch:\n  got:  %s\n  want: %s", result, expected)
 	}
+
+	result = BuildModelJSON("qwen", "qwen3.8-max", "xhigh")
+	expected = `{"provider":"qwen","modelID":"qwen3.8-max","reasoningEffort":"xhigh"}`
+	if result != expected {
+		t.Errorf("BuildModelJSON with effort mismatch:\n  got:  %s\n  want: %s", result, expected)
+	}
 }
 
 func TestBuildConfigWithModel(t *testing.T) {
-	result := BuildConfigWithModel("qwen", "qwen3.8-max")
+	result := BuildConfigWithModel("qwen", "qwen3.8-max", "")
 	expected := `{"model":{"provider":"qwen","modelID":"qwen3.8-max"},"disableThreadData":false}`
 	if result != expected {
 		t.Errorf("BuildConfigWithModel mismatch:\n  got:  %s\n  want: %s", result, expected)
+	}
+
+	result = BuildConfigWithModel("qwen", "qwen3.8-max", "low")
+	expected = `{"model":{"provider":"qwen","modelID":"qwen3.8-max","reasoningEffort":"low"},"disableThreadData":false}`
+	if result != expected {
+		t.Errorf("BuildConfigWithModel with effort mismatch:\n  got:  %s\n  want: %s", result, expected)
+	}
+}
+
+func TestGetModel(t *testing.T) {
+	cfg := &ModelsConfig{
+		Providers: []Provider{
+			{
+				Provider: "qwen",
+				Models: []Model{
+					{
+						ModelID:         "qwen4-max",
+						ReasoningEffort: &ReasoningEffortConfig{Default: "high", Options: []string{"low", "high", "xhigh"}},
+					},
+				},
+			},
+		},
+	}
+
+	if m := GetModel(cfg, "qwen", "qwen4-max"); m == nil {
+		t.Error("expected to find qwen/qwen4-max")
+	}
+	if m := GetModel(cfg, "qwen", "nonexistent"); m != nil {
+		t.Error("expected nil for nonexistent model")
+	}
+	if m := GetModel(cfg, "unknown", "qwen4-max"); m != nil {
+		t.Error("expected nil for unknown provider")
+	}
+}
+
+func TestValidateEffort(t *testing.T) {
+	cfg := &ModelsConfig{
+		Providers: []Provider{
+			{
+				Provider: "qwen",
+				Models: []Model{
+					{
+						ModelID:         "qwen4-max",
+						ReasoningEffort: &ReasoningEffortConfig{Default: "high", Options: []string{"low", "high", "xhigh"}},
+					},
+					{ModelID: "no-effort"},
+				},
+			},
+		},
+	}
+
+	if !ValidateEffort(cfg, "qwen", "qwen4-max", "xhigh") {
+		t.Error("expected 'xhigh' to be valid for qwen4-max")
+	}
+	if ValidateEffort(cfg, "qwen", "qwen4-max", "max") {
+		t.Error("expected 'max' to be invalid for qwen4-max")
+	}
+	if ValidateEffort(cfg, "qwen", "no-effort", "high") {
+		t.Error("expected model without effort config to reject any effort")
+	}
+	if ValidateEffort(cfg, "qwen", "nonexistent", "high") {
+		t.Error("expected invalid model to return false")
+	}
+}
+
+func TestLoadModels_ReasoningEffort(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "models.json")
+	content := `{
+		"providers": [
+			{
+				"provider": "qwen",
+				"displayName": "Qwen",
+				"models": [
+					{"modelId": "qwen4-max", "displayName": "Qwen 4-Max", "shortName": "4-Max", "reasoningEffort": {"default": "high", "options": ["low", "high", "xhigh"]}}
+				]
+			}
+		]
+	}`
+	if err := os.WriteFile(configPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write temp config: %v", err)
+	}
+
+	cfg, err := LoadModels(configPath)
+	if err != nil {
+		t.Fatalf("LoadModels returned error: %v", err)
+	}
+	m := cfg.Providers[0].Models[0]
+	if m.ReasoningEffort == nil {
+		t.Fatal("expected reasoningEffort to be parsed")
+	}
+	if m.ReasoningEffort.Default != "high" {
+		t.Errorf("expected default 'high', got %q", m.ReasoningEffort.Default)
+	}
+	if len(m.ReasoningEffort.Options) != 3 || m.ReasoningEffort.Options[2] != "xhigh" {
+		t.Errorf("expected options [low high xhigh], got %v", m.ReasoningEffort.Options)
 	}
 }
 
@@ -252,14 +354,36 @@ func TestLoadModels_RealConfig(t *testing.T) {
 	if len(cfg.Providers) == 0 {
 		t.Fatal("expected at least one provider in real config")
 	}
-	// Verify the first provider is qwen with qwen3.8-max
+	// Verify the first provider is qwen with qwen4-max and its effort config
 	if cfg.Providers[0].Provider != "qwen" {
 		t.Errorf("expected first provider to be 'qwen', got %q", cfg.Providers[0].Provider)
 	}
 	if len(cfg.Providers[0].Models) == 0 {
 		t.Fatal("expected qwen provider to have models")
 	}
-	if cfg.Providers[0].Models[0].ModelID != "qwen3.8-max" {
-		t.Errorf("expected first model to be 'qwen3.8-max', got %q", cfg.Providers[0].Models[0].ModelID)
+	first := cfg.Providers[0].Models[0]
+	if first.ModelID != "qwen4-max" {
+		t.Errorf("expected first model to be 'qwen4-max', got %q", first.ModelID)
+	}
+	if first.ReasoningEffort == nil || first.ReasoningEffort.Default != "high" {
+		t.Errorf("expected qwen4-max reasoningEffort default 'high', got %+v", first.ReasoningEffort)
+	}
+	// Every model in the real config should carry an effort config with a default inside its options
+	for _, p := range cfg.Providers {
+		for _, m := range p.Models {
+			if m.ReasoningEffort == nil || len(m.ReasoningEffort.Options) == 0 {
+				t.Errorf("%s/%s: expected reasoningEffort options", p.Provider, m.ModelID)
+				continue
+			}
+			found := false
+			for _, o := range m.ReasoningEffort.Options {
+				if o == m.ReasoningEffort.Default {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("%s/%s: default %q not in options %v", p.Provider, m.ModelID, m.ReasoningEffort.Default, m.ReasoningEffort.Options)
+			}
+		}
 	}
 }

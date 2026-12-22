@@ -29,6 +29,8 @@ from ..client import (
     find_config_path,
     parse_model_flag,
     validate_model,
+    validate_effort,
+    get_model,
     build_model_json,
     display_menu,
     list_model_flags,
@@ -51,6 +53,11 @@ def _parse_args() -> argparse.Namespace:
         "--model",
         default="",
         help="指定模型 (格式: provider:modelId)",
+    )
+    parser.add_argument(
+        "--reasoning-effort",
+        default="",
+        help="指定思考强度，需与 --model 搭配使用 (取值见 --list-models)",
     )
     parser.add_argument(
         "--list-models",
@@ -81,6 +88,9 @@ async def main_async(args: argparse.Namespace, models_cfg: Optional[ModelsConfig
         # Create thread
         print("📝 创建会话...")
         thread_attrs: Optional[dict] = None
+        cur_provider, cur_model_id = "", ""
+        if args.reasoning_effort and not args.model:
+            raise SDKException(ErrorCode.CONFIG_INVALID, "--reasoning-effort 需要与 --model 搭配使用")
         if args.model:
             provider, model_id = parse_model_flag(args.model)
             if models_cfg is not None and not validate_model(
@@ -90,8 +100,20 @@ async def main_async(args: argparse.Namespace, models_cfg: Optional[ModelsConfig
                     ErrorCode.CONFIG_INVALID,
                     f"未知模型: {provider}:{model_id}，可用 --list-models 查看可选值",
                 )
-            thread_attrs = {"model": build_model_json(provider, model_id)}
-            print(f"🤖 已指定模型: {provider}:{model_id}")
+            effort = args.reasoning_effort
+            if effort and models_cfg is not None and not validate_effort(
+                models_cfg, provider, model_id, effort
+            ):
+                raise SDKException(
+                    ErrorCode.CONFIG_INVALID,
+                    f"无效思考强度: {effort}，可用 --list-models 查看该模型可选值",
+                )
+            thread_attrs = {"model": build_model_json(provider, model_id, effort)}
+            cur_provider, cur_model_id = provider, model_id
+            if effort:
+                print(f"🤖 已指定模型: {provider}:{model_id} (思考强度: {effort})")
+            else:
+                print(f"🤖 已指定模型: {provider}:{model_id}")
         thread_id = client.create_thread(thread_attrs)
         print(f"✅ ThreadID: {thread_id}\n")
 
@@ -148,12 +170,18 @@ async def main_async(args: argparse.Namespace, models_cfg: Optional[ModelsConfig
                     continue
                 try:
                     client.update_thread(
-                        thread_id, {"model": build_model_json(provider, model_id)}
+                        thread_id, {"model": build_model_json(provider, model_id, "")}
                     )
                 except Exception as e:
                     print(f"❌ 更新失败: {e}")
                     continue
-                print("✅ 更新模型成功")
+                cur_provider, cur_model_id = provider, model_id
+                print("✅ 更新模型成功（思考强度已恢复该模型默认值）")
+                continue
+            if user_input.startswith("/effort"):
+                _handle_effort_command(
+                    user_input, models_cfg, client, thread_id, cur_provider, cur_model_id
+                )
                 continue
 
             print("-" * 60)
@@ -196,6 +224,47 @@ async def main_async(args: argparse.Namespace, models_cfg: Optional[ModelsConfig
     except Exception as e:
         print(f"❌ 错误: {e}")
         sys.exit(1)
+
+
+def _handle_effort_command(
+    user_input: str,
+    models_cfg: Optional[ModelsConfig],
+    client: AgentClient,
+    thread_id: str,
+    cur_provider: str,
+    cur_model_id: str,
+) -> None:
+    """处理 /effort 命令：无参展示当前模型可选思考强度，带参切换思考强度。"""
+    if models_cfg is None:
+        print("⚠️  模型配置未加载")
+        return
+    if not cur_provider:
+        print("⚠️  请先选择模型（启动时 --model 或对话中 /model）")
+        return
+    m = get_model(models_cfg, cur_provider, cur_model_id)
+    if m is None or m.reasoning_effort is None or not m.reasoning_effort.options:
+        print("⚠️  当前模型不支持调整思考强度")
+        return
+    arg = user_input[len("/effort"):].strip()
+    if not arg:
+        opts = " / ".join(m.reasoning_effort.options)
+        print(
+            f"当前模型 {cur_provider}:{cur_model_id} 可选思考强度: {opts} (默认 {m.reasoning_effort.default})"
+        )
+        print("用法: /effort <取值>")
+        return
+    if not validate_effort(models_cfg, cur_provider, cur_model_id, arg):
+        opts = " / ".join(m.reasoning_effort.options)
+        print(f"❌ 无效思考强度: {arg}，可选: {opts}")
+        return
+    try:
+        client.update_thread(
+            thread_id, {"model": build_model_json(cur_provider, cur_model_id, arg)}
+        )
+    except Exception as e:
+        print(f"❌ 更新失败: {e}")
+        return
+    print(f"✅ 更新思考强度成功: {arg}")
 
 
 def _extract_interactive_event(event, handler: InteractiveHandler) -> Optional[InteractiveResponse]:
